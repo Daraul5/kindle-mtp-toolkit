@@ -1,0 +1,8 @@
+kindle-mtp
+kindle-mtp.exe
+build/
+*.o
+*.obj
+*.dSYM/
+*.zip
+.DS_Store

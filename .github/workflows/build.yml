@@ -1,0 +1,127 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libmtp-dev
+      - name: Compilar
+        run: make
+      - name: Probar
+        run: ./scripts/smoke-test.sh
+      - name: Empaquetar
+        run: |
+          strip kindle-mtp
+          tar czf kindle-mtp-linux-x86_64.tar.gz kindle-mtp README.md README.es.md LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle-mtp-linux-x86_64
+          path: kindle-mtp-linux-x86_64.tar.gz
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-14
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: brew install libmtp pkg-config
+      - name: Compilar
+        run: make
+      - name: Probar
+        run: ./scripts/smoke-test.sh
+      - name: Empaquetar
+        run: |
+          strip kindle-mtp || true
+          tar czf kindle-mtp-darwin-${{ matrix.arch }}.tar.gz kindle-mtp README.md README.es.md LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle-mtp-darwin-${{ matrix.arch }}
+          path: kindle-mtp-darwin-${{ matrix.arch }}.tar.gz
+
+  windows:
+    name: Windows x86_64 (best effort)
+    # libmtp no está empaquetado en MSYS2; se compila desde el código fuente.
+    # Si el entorno cambia, este job puede fallar sin bloquear el resto.
+    continue-on-error: true
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make
+            autoconf
+            automake
+            libtool
+            curl
+            tar
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-gettext
+            mingw-w64-ucrt-x86_64-libiconv
+      - name: Compilar libmtp
+        run: |
+          curl -fsSLO https://downloads.sourceforge.net/project/libmtp/libmtp/1.1.23/libmtp-1.1.23.tar.gz
+          tar xf libmtp-1.1.23.tar.gz
+          cd libmtp-1.1.23
+          ./configure --prefix=/ucrt64 --disable-static --disable-dependency-tracking
+          make -j"$(nproc)"
+          make install
+      - name: Compilar kindle-mtp
+        run: make
+      - name: Probar
+        run: KINDLE_MTP_BIN=./kindle-mtp.exe bash ./scripts/smoke-test.sh
+      - name: Empaquetar con DLLs
+        run: |
+          mkdir -p dist
+          cp kindle-mtp.exe dist/
+          ldd kindle-mtp.exe | awk '/ucrt64/ {print $3}' | xargs -I{} cp {} dist/ || true
+          cp README.md README.es.md LICENSE docs/windows.md dist/
+          cd dist && zip -r ../kindle-mtp-windows-x86_64.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle-mtp-windows-x86_64
+          path: kindle-mtp-windows-x86_64.zip
+
+  release:
+    name: Publicar release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.tar.gz
+          generate_release_notes: true
